@@ -1,0 +1,13 @@
+seed: 7
+results_csv: results/smoke/results.csv
+kernel_bundle: results/smoke/kernels.npz
+importance_csv: results/smoke/component_importance.csv
+base_checkpoint: results/smoke/base.pt
+risk_target: delta_mp_rmse
+top_k: 1
+scales: [0.0, 0.5]
+projection_coefficients: [1.0]
+save_variants: false
+data: {path: data/synthetic.h5, test_split: test}
+evaluation: {batch_size: 64, num_workers: 0}
+

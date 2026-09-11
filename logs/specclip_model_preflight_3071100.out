@@ -1,0 +1,9 @@
+Raw input: (2, 1462)
+Token input: (2, 146, 21)
+Checkpoint max_len: 150
+Outputs finite: True
+attention LoRA matches: 18
+Examples: ['encoder.blocks.0.attention.q_proj', 'encoder.blocks.0.attention.kv_proj', 'encoder.blocks.0.attention.out_proj', 'encoder.blocks.1.attention.q_proj']
+mlp LoRA matches: 12
+Examples: ['encoder.blocks.0.mlp.0', 'encoder.blocks.0.mlp.2', 'encoder.blocks.1.mlp.0', 'encoder.blocks.1.mlp.2']
+PREFLIGHT_OK

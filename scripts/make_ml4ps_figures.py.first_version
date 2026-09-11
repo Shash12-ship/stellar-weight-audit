@@ -1,0 +1,1084 @@
+from __future__ import annotations
+
+from pathlib import Path
+import re
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+from matplotlib.patches import FancyBboxPatch, FancyArrowPatch
+
+
+# ============================================================
+# Paths
+# ============================================================
+
+OUT = Path("figures/ml4ps")
+OUT.mkdir(parents=True, exist_ok=True)
+
+EXP1 = Path("results/exp1/results.csv")
+FORECAST = Path("results/exp2/forecast/forecast_scores.csv")
+RISK_MAP = Path("results/exp2/forecast/risk_map.csv")
+LOCALIZATION = Path(
+    "results/exp3/localization/"
+    "component_crossfit_by_target_run.csv"
+)
+MATCHED = Path(
+    "results/exp3/final_analysis/"
+    "component_matched_summary.csv"
+)
+RANDOM = Path(
+    "results/exp3/final_analysis/"
+    "random_null_summary.csv"
+)
+
+
+# ============================================================
+# Global visual style
+# ============================================================
+
+plt.rcParams.update(
+    {
+        "font.family": "DejaVu Sans",
+        "font.size": 11.5,
+        "axes.titlesize": 13.5,
+        "axes.titleweight": "bold",
+        "axes.labelsize": 11.5,
+        "xtick.labelsize": 10.0,
+        "ytick.labelsize": 10.0,
+        "legend.fontsize": 9.5,
+        "axes.linewidth": 0.8,
+        "xtick.major.width": 0.8,
+        "ytick.major.width": 0.8,
+        "xtick.major.size": 3.5,
+        "ytick.major.size": 3.5,
+        "lines.linewidth": 1.8,
+        "savefig.dpi": 300,
+        "pdf.fonttype": 42,
+        "ps.fonttype": 42,
+    }
+)
+
+
+MECH_ORDER = [
+    "clean",
+    "continuum_tilt",
+    "metal_poor_label_offset",
+    "population_imbalance",
+    "resolution_shift",
+    "snr_selection",
+    "wavelength_mask",
+]
+
+MECH_LABELS = {
+    "clean": "Clean",
+    "continuum_tilt": "Continuum tilt",
+    "metal_poor_label_offset": "Metal-poor\nlabel offset",
+    "population_imbalance": "Population\nimbalance",
+    "resolution_shift": "Resolution shift",
+    "snr_selection": "S/N selection",
+    "wavelength_mask": "Wavelength mask",
+}
+
+MECH_SHORT = {
+    "clean": "Clean",
+    "continuum_tilt": "Continuum tilt",
+    "metal_poor_label_offset": "MP label offset",
+    "population_imbalance": "Population imbalance",
+    "resolution_shift": "Resolution shift",
+    "snr_selection": "S/N selection",
+    "wavelength_mask": "Wavelength mask",
+}
+
+TARGET_ORDER = [
+    "delta_all_rmse",
+    "delta_mp_rmse",
+    "delta_mp_mae",
+    "delta_all_mdf_wasserstein",
+    "delta_mp_bias",
+]
+
+TARGET_LABELS = {
+    "delta_all_rmse": "All-star\nRMSE",
+    "delta_mp_rmse": "Metal-poor\nRMSE",
+    "delta_mp_mae": "Metal-poor\nMAE",
+    "delta_all_mdf_wasserstein": "MDF\nWasserstein",
+    "delta_mp_bias": "Metal-poor\nbias",
+}
+
+TARGET_SHORT = {
+    "delta_all_rmse": "All RMSE",
+    "delta_mp_rmse": "MP RMSE",
+    "delta_mp_mae": "MP MAE",
+    "delta_all_mdf_wasserstein": "MDF $W_1$",
+    "delta_mp_bias": "MP bias",
+}
+
+MODEL_LABELS = {
+    "structural_kernel": "Structural kernel",
+    "weight_statistics": "Weight statistics",
+    "training_metadata": "Training metadata",
+}
+
+MECH_COLORS = {
+    mechanism: plt.cm.tab10(i)
+    for i, mechanism in enumerate(MECH_ORDER)
+}
+
+METHOD_COLORS = {
+    "localized": plt.cm.tab10(0),
+    "matched": plt.cm.tab10(1),
+    "random": plt.cm.tab10(7),
+}
+
+
+def clean_axis(ax):
+    ax.spines["top"].set_visible(False)
+    ax.spines["right"].set_visible(False)
+
+
+def panel_label(ax, label):
+    ax.text(
+        -0.12,
+        1.08,
+        label,
+        transform=ax.transAxes,
+        fontsize=15,
+        fontweight="bold",
+        va="top",
+        ha="left",
+    )
+
+
+def save(fig, stem):
+    pdf = OUT / f"{stem}.pdf"
+    png = OUT / f"{stem}.png"
+
+    fig.savefig(
+        pdf,
+        bbox_inches="tight",
+        pad_inches=0.04,
+    )
+    fig.savefig(
+        png,
+        bbox_inches="tight",
+        pad_inches=0.04,
+        dpi=300,
+    )
+    plt.close(fig)
+
+    print(pdf)
+    print(png)
+
+
+# ============================================================
+# FIGURE 1
+# Scientific setup + failure atlas
+# ============================================================
+
+def make_figure1():
+
+    df = pd.read_csv(EXP1)
+
+    means = (
+        df.groupby("mechanism")[TARGET_ORDER]
+        .mean()
+        .reindex(MECH_ORDER)
+    )
+
+    # Normalize per scientific metric only for visual comparison.
+    # The sign is retained.
+    denom = means.abs().max(axis=0)
+    denom = denom.replace(0, 1.0)
+    scaled = means / denom
+
+    fig = plt.figure(
+        figsize=(7.25, 3.35),
+        constrained_layout=True,
+    )
+
+    gs = fig.add_gridspec(
+        1,
+        2,
+        width_ratios=[0.83, 1.75],
+    )
+
+    # --------------------------------------------------------
+    # Panel A: pipeline
+    # --------------------------------------------------------
+
+    ax = fig.add_subplot(gs[0, 0])
+    ax.set_axis_off()
+    panel_label(ax, "a")
+
+    ax.set_title(
+        "Auditing scientific fine-tuning",
+        loc="left",
+        pad=8,
+    )
+
+    box_y = [0.82, 0.61, 0.40, 0.19]
+
+    box_text = [
+        "Stellar-spectrum\nfoundation model",
+        "LoRA fine-tuning",
+        "7 controlled\nadaptation conditions",
+        "Scientific evaluation\n+ weight-space audit",
+    ]
+
+    for i, (y, text) in enumerate(
+        zip(box_y, box_text)
+    ):
+        box = FancyBboxPatch(
+            (0.08, y - 0.065),
+            0.82,
+            0.13,
+            boxstyle="round,pad=0.012,rounding_size=0.018",
+            transform=ax.transAxes,
+            linewidth=1.05,
+            edgecolor="0.28",
+            facecolor="0.97",
+        )
+        ax.add_patch(box)
+
+        ax.text(
+            0.49,
+            y,
+            text,
+            transform=ax.transAxes,
+            ha="center",
+            va="center",
+            fontsize=10.6,
+            fontweight="medium",
+        )
+
+        if i < len(box_y) - 1:
+            arrow = FancyArrowPatch(
+                (0.49, y - 0.075),
+                (0.49, box_y[i + 1] + 0.075),
+                transform=ax.transAxes,
+                arrowstyle="-|>",
+                mutation_scale=12,
+                linewidth=1.05,
+                color="0.35",
+            )
+            ax.add_patch(arrow)
+
+    ax.text(
+        0.49,
+        0.03,
+        "84 adapters  •  12 per condition",
+        transform=ax.transAxes,
+        ha="center",
+        va="bottom",
+        fontsize=9.6,
+        color="0.30",
+    )
+
+    # --------------------------------------------------------
+    # Panel B: failure atlas
+    # --------------------------------------------------------
+
+    ax = fig.add_subplot(gs[0, 1])
+    panel_label(ax, "b")
+
+    im = ax.imshow(
+        scaled.to_numpy(),
+        cmap="RdBu_r",
+        vmin=-1,
+        vmax=1,
+        aspect="auto",
+        interpolation="nearest",
+    )
+
+    ax.set_title(
+        "Different systematics leave different scientific failure profiles",
+        loc="left",
+        pad=8,
+    )
+
+    ax.set_xticks(
+        np.arange(len(TARGET_ORDER))
+    )
+    ax.set_xticklabels(
+        [
+            TARGET_LABELS[t]
+            for t in TARGET_ORDER
+        ],
+        fontsize=9.2,
+    )
+
+    ax.set_yticks(
+        np.arange(len(MECH_ORDER))
+    )
+    ax.set_yticklabels(
+        [
+            MECH_LABELS[m]
+            for m in MECH_ORDER
+        ],
+        fontsize=9.3,
+    )
+
+    ax.tick_params(
+        axis="both",
+        length=0,
+    )
+
+    # Thin separators.
+    for y in np.arange(0.5, len(MECH_ORDER), 1):
+        ax.axhline(
+            y,
+            color="white",
+            lw=1.25,
+        )
+
+    for x in np.arange(0.5, len(TARGET_ORDER), 1):
+        ax.axvline(
+            x,
+            color="white",
+            lw=1.25,
+        )
+
+    cbar = fig.colorbar(
+        im,
+        ax=ax,
+        fraction=0.046,
+        pad=0.025,
+    )
+    cbar.set_label(
+        "Signed mean residual\n(normalized per metric)",
+        fontsize=9.2,
+    )
+    cbar.ax.tick_params(
+        labelsize=8.5,
+    )
+
+    save(
+        fig,
+        "figure1_scientific_failure_atlas",
+    )
+
+
+# ============================================================
+# FIGURE 2
+# Weight geometry is structured, but LOMO prediction fails
+# ============================================================
+
+def find_risk_map_coordinates(frame):
+
+    lower = {
+        c.lower(): c
+        for c in frame.columns
+    }
+
+    candidate_pairs = [
+        ("pc1", "pc2"),
+        ("pc_1", "pc_2"),
+        ("kpca1", "kpca2"),
+        ("kpca_1", "kpca_2"),
+        ("component_1", "component_2"),
+        ("x", "y"),
+    ]
+
+    for a, b in candidate_pairs:
+        if a in lower and b in lower:
+            return lower[a], lower[b]
+
+    pc_like = [
+        c
+        for c in frame.columns
+        if (
+            "pc" in c.lower()
+            or "component" in c.lower()
+        )
+        and pd.api.types.is_numeric_dtype(
+            frame[c]
+        )
+    ]
+
+    if len(pc_like) >= 2:
+        return pc_like[0], pc_like[1]
+
+    excluded = {
+        "delta_all_rmse",
+        "delta_mp_rmse",
+        "delta_mp_mae",
+        "delta_all_mdf_wasserstein",
+        "delta_mp_bias",
+    }
+
+    numerical = [
+        c
+        for c in frame.select_dtypes(
+            include=[np.number]
+        ).columns
+        if c not in excluded
+    ]
+
+    if len(numerical) < 2:
+        raise RuntimeError(
+            "Could not identify 2-D risk-map coordinates."
+        )
+
+    return numerical[0], numerical[1]
+
+
+def make_figure2():
+
+    scores = pd.read_csv(FORECAST)
+    risk = pd.read_csv(RISK_MAP)
+
+    exp1 = pd.read_csv(EXP1)
+
+    if "mechanism" not in risk.columns:
+        if "run_id" not in risk.columns:
+            raise RuntimeError(
+                "risk_map.csv has neither mechanism nor run_id."
+            )
+
+        risk = risk.merge(
+            exp1[
+                [
+                    "run_id",
+                    "mechanism",
+                ]
+            ],
+            on="run_id",
+            how="left",
+        )
+
+    xcol, ycol = find_risk_map_coordinates(
+        risk
+    )
+
+    fig = plt.figure(
+        figsize=(7.25, 3.30),
+        constrained_layout=True,
+    )
+
+    gs = fig.add_gridspec(
+        1,
+        2,
+        width_ratios=[1.05, 1.15],
+    )
+
+    # --------------------------------------------------------
+    # Panel A: risk map / kernel PCA
+    # --------------------------------------------------------
+
+    ax = fig.add_subplot(gs[0, 0])
+    panel_label(ax, "a")
+
+    for mechanism in MECH_ORDER:
+
+        q = risk[
+            risk["mechanism"].astype(str)
+            == mechanism
+        ]
+
+        if len(q) == 0:
+            continue
+
+        ax.scatter(
+            q[xcol],
+            q[ycol],
+            s=27,
+            alpha=0.80,
+            color=MECH_COLORS[mechanism],
+            edgecolors="white",
+            linewidths=0.35,
+            label=MECH_SHORT[mechanism],
+        )
+
+    ax.set_title(
+        "Adapters occupy structured regions of weight space",
+        loc="left",
+        pad=8,
+    )
+
+    ax.set_xlabel("Kernel-PC 1")
+    ax.set_ylabel("Kernel-PC 2")
+
+    clean_axis(ax)
+
+    ax.legend(
+        frameon=False,
+        fontsize=7.8,
+        loc="best",
+        handletextpad=0.35,
+        borderaxespad=0.2,
+        labelspacing=0.3,
+    )
+
+    # --------------------------------------------------------
+    # Panel B: strict LOMO R2
+    # --------------------------------------------------------
+
+    ax = fig.add_subplot(gs[0, 1])
+    panel_label(ax, "b")
+
+    q = scores[
+        scores["target"].isin(TARGET_ORDER)
+        & scores["model"].isin(MODEL_LABELS)
+    ].copy()
+
+    q["target"] = pd.Categorical(
+        q["target"],
+        categories=TARGET_ORDER,
+        ordered=True,
+    )
+
+    q = q.sort_values("target")
+
+    y = np.arange(
+        len(TARGET_ORDER)
+    )
+
+    models = [
+        "structural_kernel",
+        "weight_statistics",
+        "training_metadata",
+    ]
+
+    offsets = [-0.22, 0.0, 0.22]
+    height = 0.19
+
+    colors = [
+        plt.cm.tab10(0),
+        plt.cm.tab10(7),
+        plt.cm.tab10(1),
+    ]
+
+    for model, offset, color in zip(
+        models,
+        offsets,
+        colors,
+    ):
+
+        sub = (
+            q[q["model"] == model]
+            .set_index("target")
+            .reindex(TARGET_ORDER)
+        )
+
+        vals = sub["r2"].to_numpy(
+            dtype=float
+        )
+
+        ax.barh(
+            y + offset,
+            vals,
+            height=height,
+            color=color,
+            alpha=0.88,
+            label=MODEL_LABELS[model],
+        )
+
+    ax.axvline(
+        0,
+        color="0.20",
+        lw=1.05,
+    )
+
+    ax.set_yticks(y)
+    ax.set_yticklabels(
+        [
+            TARGET_SHORT[t]
+            for t in TARGET_ORDER
+        ]
+    )
+
+    ax.invert_yaxis()
+
+    ax.set_xlabel(
+        r"Strict leave-one-mechanism-out $R^2$"
+    )
+
+    ax.set_title(
+        "Weight-only forecasting does not extrapolate to unseen systematics",
+        loc="left",
+        pad=8,
+    )
+
+    clean_axis(ax)
+
+    ax.legend(
+        frameon=False,
+        loc="lower right",
+        fontsize=8.4,
+    )
+
+    ax.text(
+        0.98,
+        0.04,
+        r"$R^2=0$ marks no improvement over the mean",
+        transform=ax.transAxes,
+        ha="right",
+        va="bottom",
+        fontsize=8.2,
+        color="0.35",
+    )
+
+    save(
+        fig,
+        "figure2_weight_space_boundary",
+    )
+
+
+# ============================================================
+# FIGURE 3
+# Cross-fitted localization + causal intervention
+# ============================================================
+
+def make_figure3():
+
+    loc = pd.read_csv(LOCALIZATION)
+    matched = pd.read_csv(MATCHED)
+    random = pd.read_csv(RANDOM)
+
+    # --------------------------------------------------------
+    # Localization: only primary scientific target
+    # --------------------------------------------------------
+
+    x = loc[
+        loc["target"].astype(str)
+        == "delta_mp_rmse"
+    ].copy()
+
+    x["abs_importance"] = (
+        x["importance"].abs()
+    )
+
+    block = (
+        x.groupby(
+            [
+                "held_out_mechanism",
+                "block",
+            ]
+        )["abs_importance"]
+        .mean()
+        .unstack("block")
+        .reindex(MECH_ORDER)
+    )
+
+    block = block.reindex(
+        columns=sorted(block.columns)
+    )
+
+    # Normalize each mechanism to expose where its own
+    # localization signal is concentrated.
+    denom = block.max(axis=1)
+    denom = denom.replace(0, 1.0)
+
+    block_scaled = (
+        block.div(denom, axis=0)
+    )
+
+    fig = plt.figure(
+        figsize=(7.25, 6.05),
+        constrained_layout=True,
+    )
+
+    gs = fig.add_gridspec(
+        2,
+        2,
+        height_ratios=[0.98, 1.05],
+        width_ratios=[1.12, 0.88],
+    )
+
+    # --------------------------------------------------------
+    # Panel A: localization heatmap
+    # --------------------------------------------------------
+
+    ax = fig.add_subplot(
+        gs[0, :]
+    )
+    panel_label(ax, "a")
+
+    im = ax.imshow(
+        block_scaled.to_numpy(),
+        cmap="viridis",
+        vmin=0,
+        vmax=1,
+        aspect="auto",
+        interpolation="nearest",
+    )
+
+    ax.set_title(
+        "Cross-fitted localization is distributed and mechanism dependent",
+        loc="left",
+        pad=8,
+    )
+
+    ax.set_xticks(
+        np.arange(
+            len(block_scaled.columns)
+        )
+    )
+    ax.set_xticklabels(
+        [
+            f"Block {int(b)}"
+            for b in block_scaled.columns
+        ]
+    )
+
+    ax.set_yticks(
+        np.arange(len(MECH_ORDER))
+    )
+    ax.set_yticklabels(
+        [
+            MECH_SHORT[m]
+            for m in MECH_ORDER
+        ]
+    )
+
+    ax.tick_params(
+        length=0,
+    )
+
+    for y in np.arange(
+        0.5,
+        len(MECH_ORDER),
+        1,
+    ):
+        ax.axhline(
+            y,
+            color="white",
+            lw=1.2,
+        )
+
+    for xx in np.arange(
+        0.5,
+        len(block_scaled.columns),
+        1,
+    ):
+        ax.axvline(
+            xx,
+            color="white",
+            lw=1.2,
+        )
+
+    cbar = fig.colorbar(
+        im,
+        ax=ax,
+        fraction=0.022,
+        pad=0.018,
+    )
+
+    cbar.set_label(
+        "Relative localization\nwithin mechanism",
+        fontsize=9.2,
+    )
+
+    cbar.ax.tick_params(
+        labelsize=8.5,
+    )
+
+    # --------------------------------------------------------
+    # Panel B: pooled corrupted72 causal result
+    # --------------------------------------------------------
+
+    ax = fig.add_subplot(
+        gs[1, 0]
+    )
+    panel_label(ax, "b")
+
+    mq = (
+        matched[
+            matched["scope"]
+            == "corrupted72"
+        ]
+        .set_index("alpha")
+    )
+
+    rq = (
+        random[
+            random["scope"]
+            == "corrupted72"
+        ]
+        .set_index("alpha")
+    )
+
+    alphas = [0.25, 0.50]
+    positions = np.arange(2)
+
+    width = 0.22
+
+    localized = [
+        mq.loc[a, "mean_localized_mp_rmse"]
+        for a in alphas
+    ]
+
+    component_control = [
+        mq.loc[a, "mean_control_mp_rmse"]
+        for a in alphas
+    ]
+
+    random_control = [
+        rq.loc[a, "random_null_mean"]
+        for a in alphas
+    ]
+
+    ax.bar(
+        positions - width,
+        localized,
+        width,
+        color=METHOD_COLORS["localized"],
+        label="Cross-fitted localized",
+    )
+
+    ax.bar(
+        positions,
+        component_control,
+        width,
+        color=METHOD_COLORS["matched"],
+        label="Component-matched",
+    )
+
+    ax.bar(
+        positions + width,
+        random_control,
+        width,
+        color=METHOD_COLORS["random"],
+        label="Random exact-norm null",
+    )
+
+    ax.axhline(
+        0,
+        color="0.25",
+        lw=0.9,
+    )
+
+    ax.set_xticks(positions)
+    ax.set_xticklabels(
+        ["25% removal", "50% removal"]
+    )
+
+    ax.set_ylabel(
+        r"Change in metal-poor RMSE"
+    )
+
+    ax.set_title(
+        "Localized interventions outperform random perturbations",
+        loc="left",
+        pad=8,
+    )
+
+    clean_axis(ax)
+
+    for i, a in enumerate(alphas):
+
+        p = float(
+            rq.loc[
+                a,
+                "empirical_random_control_p",
+            ]
+        )
+
+        ymax = max(
+            localized[i],
+            component_control[i],
+            random_control[i],
+            0,
+        )
+
+        ax.text(
+            positions[i],
+            ymax + 0.00075,
+            f"random-null $p={p:.3f}$",
+            ha="center",
+            va="bottom",
+            fontsize=8.5,
+        )
+
+    ax.legend(
+        frameon=False,
+        fontsize=8.2,
+        loc="lower left",
+    )
+
+    ax.text(
+        0.99,
+        0.03,
+        "72 corrupted adapters\nLower is better",
+        transform=ax.transAxes,
+        ha="right",
+        va="bottom",
+        fontsize=8.5,
+        color="0.35",
+    )
+
+    # --------------------------------------------------------
+    # Panel C: mechanism dependence, alpha=.50
+    # --------------------------------------------------------
+
+    ax = fig.add_subplot(
+        gs[1, 1]
+    )
+    panel_label(ax, "c")
+
+    mech = random[
+        (~random["scope"].isin(
+            ["all84", "corrupted72"]
+        ))
+        & np.isclose(
+            random["alpha"],
+            0.50,
+        )
+    ].copy()
+
+    mech["advantage"] = (
+        mech["localized_advantage_vs_random"]
+    )
+
+    mech["order"] = mech[
+        "scope"
+    ].map(
+        {
+            name: i
+            for i, name in enumerate(
+                MECH_ORDER
+            )
+        }
+    )
+
+    mech = mech.sort_values(
+        "order",
+        ascending=False,
+    )
+
+    y = np.arange(len(mech))
+
+    bar_colors = [
+        MECH_COLORS[m]
+        for m in mech["scope"]
+    ]
+
+    ax.barh(
+        y,
+        mech["advantage"],
+        color=bar_colors,
+        alpha=0.88,
+        height=0.65,
+    )
+
+    ax.axvline(
+        0,
+        color="0.25",
+        lw=0.95,
+    )
+
+    ax.set_yticks(y)
+    ax.set_yticklabels(
+        [
+            MECH_SHORT[m]
+            for m in mech["scope"]
+        ],
+        fontsize=8.8,
+    )
+
+    ax.set_xlabel(
+        "Localized advantage over random\n"
+        r"($\Delta$ MP RMSE)"
+    )
+
+    ax.set_title(
+        "Intervention value is mechanism dependent",
+        loc="left",
+        pad=8,
+    )
+
+    clean_axis(ax)
+
+    span = max(
+        abs(mech["advantage"]).max(),
+        1e-4,
+    )
+
+    for yy, (_, row) in enumerate(
+        mech.iterrows()
+    ):
+
+        p = float(
+            row["empirical_random_control_p"]
+        )
+
+        if p < 0.10:
+            xtext = float(
+                row["advantage"]
+            )
+
+            offset = (
+                0.04 * span
+                if xtext >= 0
+                else -0.04 * span
+            )
+
+            ax.text(
+                xtext + offset,
+                yy,
+                f"$p={p:.3f}$",
+                va="center",
+                ha=(
+                    "left"
+                    if xtext >= 0
+                    else "right"
+                ),
+                fontsize=8.0,
+                fontweight="bold",
+            )
+
+    ax.text(
+        0.98,
+        0.03,
+        "Positive = localized is better",
+        transform=ax.transAxes,
+        ha="right",
+        va="bottom",
+        fontsize=8.2,
+        color="0.35",
+    )
+
+    save(
+        fig,
+        "figure3_localization_and_intervention",
+    )
+
+
+# ============================================================
+# Main
+# ============================================================
+
+if __name__ == "__main__":
+
+    required = [
+        EXP1,
+        FORECAST,
+        RISK_MAP,
+        LOCALIZATION,
+        MATCHED,
+        RANDOM,
+    ]
+
+    missing = [
+        str(p)
+        for p in required
+        if not p.exists()
+    ]
+
+    if missing:
+        raise FileNotFoundError(
+            "Missing required files:\n"
+            + "\n".join(missing)
+        )
+
+    print("\nCreating Figure 1...")
+    make_figure1()
+
+    print("\nCreating Figure 2...")
+    make_figure2()
+
+    print("\nCreating Figure 3...")
+    make_figure3()
+
+    print("\nDone.")

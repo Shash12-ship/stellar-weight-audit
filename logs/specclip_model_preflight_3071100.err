@@ -1,0 +1,1 @@
+Lightning automatically upgraded your loaded checkpoint from v1.9.1 to v2.6.5. To apply the upgrade to your files permanently, run `python -m lightning.pytorch.utilities.upgrade_checkpoint checkpoints/specclip/encoders/lrs_encoder.ckpt`

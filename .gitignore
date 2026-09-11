@@ -1,0 +1,22 @@
+
+checkpoints/
+data/
+.DS_Store
+*.egg-info/
+.env
+.env.*
+external/
+*.key
+# Local Python environments
+# OS / editor files
+*.pem
+__pycache__/
+*.py[cod]
+.pytest_cache/
+results/
+results/logs/
+.ruff_cache/
+# Runtime scheduler logs
+# Secrets / local configuration
+slurm-*.out
+.venv/

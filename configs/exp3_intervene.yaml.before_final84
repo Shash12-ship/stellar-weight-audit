@@ -1,0 +1,35 @@
+seed: 91
+
+results_csv: results/exp1/results.csv
+kernel_bundle: results/exp2/structural_kernels.npz
+importance_csv: results/exp2/component_importance.csv
+
+# 3A localization output. Used for mechanism-specific targeted shrinkage.
+localization_csv: results/exp3/localization/component_crossfit_by_target_run.csv
+localization_target: delta_mp_rmse
+
+base_checkpoint: results/base/specclip_feh.pt
+
+# Primary causal outcome for directional intervention.
+risk_target: delta_mp_rmse
+
+# Primary direction is learned without the target adapter.
+risk_reference_mode: same_mechanism_leave_one_run_out
+
+top_k: 3
+random_control_count: 20
+
+# alpha in DeltaW' = (1-alpha) DeltaW
+removal_fractions: [0.25, 0.5, 0.75, 1.0]
+
+projection_coefficients: [0.5, 1.0]
+
+save_variants: false
+
+data:
+  path: data/desi_apogee_specclip.h5
+  test_split: test
+
+evaluation:
+  batch_size: 64
+  num_workers: 4

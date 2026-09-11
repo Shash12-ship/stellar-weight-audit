@@ -1,0 +1,17 @@
+seed: 91
+results_csv: results/exp1/results.csv
+kernel_bundle: results/exp2/structural_kernels.npz
+importance_csv: results/exp2/component_importance.csv
+base_checkpoint: results/base/specclip_feh.pt
+risk_target: delta_mp_rmse
+top_k: 3
+scales: [0.0, 0.25, 0.5, 0.75]
+projection_coefficients: [0.5, 1.0]
+save_variants: false
+data:
+  path: data/desi_apogee_specclip.h5
+  test_split: test
+evaluation:
+  batch_size: 64
+  num_workers: 4
+

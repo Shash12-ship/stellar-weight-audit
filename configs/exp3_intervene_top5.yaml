@@ -1,0 +1,23 @@
+seed: 91
+results_csv: results/exp1/results.csv
+kernel_bundle: results/exp2/structural_kernels.npz
+importance_csv: results/exp2/component_importance.csv
+localization_csv: results/exp3/localization/component_crossfit_by_target_run.csv
+localization_target: delta_mp_rmse
+base_checkpoint: results/base/specclip_feh.pt
+risk_target: delta_mp_rmse
+risk_reference_mode: same_mechanism_leave_one_run_out
+top_k: 5
+random_control_count: 20
+removal_fractions:
+- 0.25
+- 0.5
+projection_coefficients: []
+save_variants: false
+data:
+  path: data/desi_apogee_specclip.h5
+  test_split: test
+evaluation:
+  batch_size: 64
+  num_workers: 4
+include_component_matched_control: false

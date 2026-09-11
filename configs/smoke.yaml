@@ -1,0 +1,43 @@
+seed: 7
+model:
+  kind: tiny
+  width: 24
+  depth: 2
+  heads: 4
+  patch_size: 8
+  head_hidden: 32
+data:
+  path: data/synthetic.h5
+  base_split: base_train
+  adapter_split: adapter_train
+  val_split: val
+  test_split: test
+  metal_poor_threshold: -1.0
+training:
+  batch_size: 32
+  num_workers: 0
+  learning_rate: 0.003
+  weight_decay: 0.0001
+  epochs: 2
+  patience: 2
+  gradient_clip: 1.0
+  amp: false
+base_checkpoint: results/smoke/base.pt
+baseline_metrics_path: results/smoke/base.metrics.json
+silent_failure_tolerance: 0.0
+bank:
+  ranks: [2]
+  alpha_over_rank: 2.0
+  targets: [both]
+  learning_rates: [0.003]
+  seeds: [7]
+  epochs: 1
+  dropout: 0.0
+  mechanisms:
+    - {name: clean, strengths: [0.0]}
+    - {name: population_imbalance, strengths: [0.8]}
+    - {name: snr_selection, strengths: [0.6]}
+    - {name: metal_poor_label_offset, strengths: [0.3]}
+    - {name: resolution_shift, strengths: [1.2]}
+    - {name: continuum_tilt, strengths: [0.08]}
+

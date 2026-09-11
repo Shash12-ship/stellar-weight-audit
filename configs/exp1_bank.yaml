@@ -1,0 +1,55 @@
+seed: 13
+
+model:
+  kind: specclip
+  repo: external/SpecCLIP
+  checkpoint: checkpoints/specclip/encoders/lrs_encoder.ckpt
+  head_hidden: 256
+
+data:
+  path: data/desi_apogee_specclip.h5
+  base_split: base_train
+  adapter_split: adapter_train
+  val_split: val
+  test_split: test
+  metal_poor_threshold: -1.0
+
+training:
+  batch_size: 32
+  num_workers: 4
+  learning_rate: 0.0003
+  weight_decay: 0.0001
+  epochs: 30
+  patience: 6
+  gradient_clip: 1.0
+  amp: true
+
+base_checkpoint: results/base/specclip_feh.pt
+baseline_metrics_path: results/base/specclip_feh.metrics.json
+silent_failure_tolerance: 0.0
+
+# 84 adapters: 7 mechanism/strength pairs x 2 ranks x 2 targets x 1 LR x 3 seeds.
+# Add strengths or learning rates only after this pilot establishes signal.
+bank:
+  ranks: [4, 8]
+  alpha_over_rank: 2.0
+  targets: [attention, mlp]
+  learning_rates: [0.0003]
+  seeds: [11, 23, 47]
+  epochs: 25
+  dropout: 0.05
+  mechanisms:
+    - name: clean
+      strengths: [0.0]
+    - name: population_imbalance
+      strengths: [0.8]
+    - name: snr_selection
+      strengths: [0.65]
+    - name: metal_poor_label_offset
+      strengths: [0.35]
+    - name: resolution_shift
+      strengths: [1.5]
+    - name: continuum_tilt
+      strengths: [0.08]
+    - name: wavelength_mask
+      strengths: [0.75]

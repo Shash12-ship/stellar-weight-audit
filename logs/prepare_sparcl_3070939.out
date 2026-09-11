@@ -1,0 +1,13 @@
+Host: gh018.hsn.cm.delta.internal.ncsa.edu
+Started: Wed Sep  2 11:20:20 AM CDT 2026
+Python: Python 3.12.9
+SPARCL batch 5 failed (attempt 1/10: UnknownServerError); retrying in 2s
+SPARCL batch 17 failed (attempt 1/10: UnknownServerError); retrying in 2s
+SPARCL batch 25 failed (attempt 1/10: UnknownServerError); retrying in 2s
+{
+  "catalog_rows": 7866,
+  "saved_spectra": 7866,
+  "skipped_records": 0
+}
+Finished: Wed Sep  2 11:23:54 AM CDT 2026
+-rw------- 1 anonymous grp_202 45M Sep  2 11:23 data/desi_apogee.h5

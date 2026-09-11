@@ -1,0 +1,4 @@
+results_csv: results/smoke/results.csv
+kernel_bundle: results/smoke/kernels.npz
+targets: [delta_all_rmse, delta_mp_rmse, delta_all_mdf_wasserstein]
+

@@ -1,0 +1,8 @@
+results_csv: results/exp1/results.csv
+kernel_bundle: results/exp2/structural_kernels.npz
+targets:
+  - delta_all_rmse
+  - delta_mp_rmse
+  - delta_mp_mae
+  - delta_all_mdf_wasserstein
+  - delta_mp_bias

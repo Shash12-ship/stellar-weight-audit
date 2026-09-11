@@ -1,0 +1,450 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import torch
+
+from .data import read_h5
+from .lora import (
+    LoRAConfig,
+    freeze_module,
+    inject_lora,
+    iter_lora,
+    load_adapter,
+    refactor_delta,
+    save_adapter,
+)
+from .metrics import metric_deltas
+from .training import TARGET_PATTERNS, evaluate_model, load_base
+from .utils import device_from_arg, set_seed
+
+
+def _snapshot(model) -> dict[str, tuple[torch.Tensor, torch.Tensor, float]]:
+    return {
+        name: (module.lora_A.detach().clone(), module.lora_B.detach().clone(), module.adapter_scale)
+        for name, module in iter_lora(model)
+    }
+
+
+def _restore(model, state) -> None:
+    with torch.no_grad():
+        for name, module in iter_lora(model):
+            a, b, scale = state[name]
+            module.lora_A.copy_(a)
+            module.lora_B.copy_(b)
+            module.adapter_scale = scale
+
+
+def _module_norms(model) -> dict[str, float]:
+    return {
+        name: float(torch.linalg.vector_norm(module.effective_delta().detach()))
+        for name, module in iter_lora(model)
+    }
+
+
+
+def _effective_deltas(model) -> dict[str, torch.Tensor]:
+    """Snapshot the functional LoRA updates, not the raw A/B factors."""
+    return {
+        name: module.effective_delta().detach().clone()
+        for name, module in iter_lora(model)
+    }
+
+
+def _removed_delta_norm(
+    model,
+    original_deltas: dict[str, torch.Tensor],
+) -> float:
+    """Frobenius norm of the total functional LoRA change."""
+    modules = dict(iter_lora(model))
+    squared = 0.0
+
+    for name, original in original_deltas.items():
+        if name not in modules:
+            continue
+
+        current = modules[name].effective_delta().detach()
+        difference = current - original.to(current.device)
+
+        squared += float(
+            torch.sum(difference.float() ** 2)
+            .detach()
+            .cpu()
+        )
+
+    return float(np.sqrt(squared))
+
+
+def _matched_control(names: list[str], excluded: set[str], norms: dict[str, float]) -> list[str]:
+    candidates = [name for name in norms if name not in excluded]
+    target_norms = sorted(norms[name] for name in names)
+    chosen = []
+    for target in target_norms:
+        available = [name for name in candidates if name not in chosen]
+        if not available:
+            break
+        chosen.append(
+            min(
+                available,
+                key=lambda name: abs(np.log(norms[name] + 1e-12) - np.log(target + 1e-12)),
+            )
+        )
+    return chosen
+
+
+def _risk_direction(
+    module_name: str,
+    reference: pd.DataFrame,
+    risk_target: str,
+    current_run_id: str,
+    device: torch.device,
+    current_mechanism: str | None = None,
+    reference_mode: str = "leave_one_run_out",
+) -> torch.Tensor | None:
+    subset = reference[
+        (reference.run_id != current_run_id)
+        & reference[risk_target].notna()
+    ].copy()
+
+    if reference_mode == "same_mechanism_leave_one_run_out":
+        if current_mechanism is None:
+            raise ValueError(
+                "current_mechanism is required for "
+                "same_mechanism_leave_one_run_out"
+            )
+
+        subset = subset[
+            subset["mechanism"].astype(str)
+            == str(current_mechanism)
+        ]
+
+    elif reference_mode != "leave_one_run_out":
+        raise ValueError(
+            f"Unknown risk reference mode: {reference_mode!r}"
+        )
+
+    if len(subset) < 3:
+        return None
+
+    values = subset[risk_target].to_numpy(float)
+
+    values_std = values.std()
+
+    if values_std < 1e-12:
+        return None
+
+    weights = (
+        values - values.mean()
+    ) / values_std
+
+    accumulator = None
+
+    for (_, row), weight in zip(
+        subset.iterrows(),
+        weights,
+    ):
+        payload = torch.load(
+            row.adapter_path,
+            map_location="cpu",
+            weights_only=True,
+        )
+
+        if module_name not in payload["modules"]:
+            continue
+
+        value = payload["modules"][module_name]
+
+        scale = (
+            float(value["alpha"])
+            / float(value["rank"])
+            * float(
+                value.get(
+                    "adapter_scale",
+                    1.0,
+                )
+            )
+        )
+
+        delta = (
+            scale
+            * (
+                value["lora_B"].float()
+                @ value["lora_A"].float()
+            )
+        )
+
+        contribution = float(weight) * delta
+
+        accumulator = (
+            contribution
+            if accumulator is None
+            else accumulator + contribution
+        )
+
+    if accumulator is None:
+        return None
+
+    direction = accumulator.to(device)
+
+    norm = torch.linalg.vector_norm(direction)
+
+    if norm <= 1e-12:
+        return None
+
+    return direction / norm
+
+def _apply_projection(
+    model,
+    names,
+    reference,
+    risk_target,
+    run_id,
+    coefficient,
+    device,
+    current_mechanism=None,
+    reference_mode="leave_one_run_out",
+) -> list[str]:
+    changed = []
+    modules = dict(iter_lora(model))
+    with torch.no_grad():
+        for name in names:
+            if name not in modules:
+                continue
+            direction = _risk_direction(
+                name,
+                reference,
+                risk_target,
+                run_id,
+                device,
+                current_mechanism=current_mechanism,
+                reference_mode=reference_mode,
+            )
+            if direction is None:
+                continue
+            module = modules[name]
+            delta = module.effective_delta()
+            projection = torch.sum(delta * direction)
+            modified = delta - float(coefficient) * projection.clamp_min(0) * direction
+            a, b = refactor_delta(modified, module.rank, module.scale)
+            module.lora_A.copy_(a)
+            module.lora_B.copy_(b)
+            module.adapter_scale = 1.0
+            changed.append(name)
+    return changed
+
+
+def run_intervention(
+    config: dict,
+    run_id: str,
+    output_dir: str | Path,
+    device_name: str = "auto",
+) -> pd.DataFrame:
+    seed = int(config.get("seed", 91))
+    set_seed(seed)
+    rng = np.random.default_rng(seed)
+    device = device_from_arg(device_name)
+    results = pd.read_csv(config["results_csv"])
+    matches = results[results.run_id == run_id]
+    if len(matches) != 1:
+        raise KeyError(f"Expected one result for run_id={run_id!r}, found {len(matches)}")
+    source = matches.iloc[0]
+    model, _ = load_base(config["base_checkpoint"], device)
+    freeze_module(model)
+    lora = LoRAConfig(
+        rank=int(source["rank"]),
+        alpha=float(source["alpha"]),
+        dropout=float(source.get("dropout", 0.0)),
+        targets=TARGET_PATTERNS[str(source["target"])],
+    )
+    inject_lora(model, lora)
+    load_adapter(model, source.adapter_path)
+    model.to(device)
+    original = _snapshot(model)
+    original_deltas = _effective_deltas(model)
+    norms = _module_norms(model)
+    # Mechanism-specific localization from Exp. 3A when available.
+    localization_path = config.get("localization_csv")
+
+    if localization_path and Path(localization_path).exists():
+        localization = pd.read_csv(localization_path)
+
+        available = localization[
+            (
+                localization["held_out_mechanism"].astype(str)
+                == str(source["mechanism"])
+            )
+            & localization["module"].isin(norms)
+        ].copy()
+
+        localization_target = config.get(
+            "localization_target",
+            config.get("risk_target", "delta_mp_rmse"),
+        )
+
+        if "target" in available.columns:
+            available = available[
+                available["target"].astype(str)
+                == str(localization_target)
+            ]
+
+        available = (
+            available.groupby("module", as_index=False)["importance"]
+            .mean()
+        )
+
+        if available.empty:
+            raise ValueError(
+                f"No localization entries for mechanism="
+                f"{source['mechanism']!r}, target="
+                f"{localization_target!r}"
+            )
+
+    else:
+        importance = pd.read_csv(config["importance_csv"])
+        available = importance[
+            importance.module.isin(norms)
+        ].copy()
+
+    top_k = min(
+        int(config.get("top_k", 3)),
+        len(available),
+    )
+
+    top = (
+        available.nlargest(top_k, "importance")
+        .module.tolist()
+    )
+
+    low = (
+        available.nsmallest(top_k, "importance")
+        .module.tolist()
+    )
+    matched = _matched_control(top, set(top), norms)
+    remaining = [name for name in norms if name not in top]
+    random_names = rng.choice(remaining, size=min(top_k, len(remaining)), replace=False).tolist()
+    table = read_h5(config["data"]["path"])
+    split = config["data"].get("test_split", "test")
+    eval_config = config.get("evaluation", {"batch_size": 64, "num_workers": 2})
+    variants = []
+
+    # alpha denotes fraction of the effective LoRA update removed:
+    # DeltaW' = (1 - alpha) DeltaW.
+    removal_fractions = config.get(
+        "removal_fractions",
+        [0.25, 0.5, 0.75, 1.0],
+    )
+
+    for label, names in [
+        ("localized", top),
+        ("low_importance", low),
+        ("norm_matched", matched),
+        ("random", random_names),
+    ]:
+        for alpha in removal_fractions:
+            alpha = float(alpha)
+
+            if not 0.0 <= alpha <= 1.0:
+                raise ValueError(
+                    f"Removal fraction must be in [0,1], got {alpha}"
+                )
+
+            retained = 1.0 - alpha
+
+            variants.append(
+                (
+                    f"shrink_{label}_a{alpha:g}",
+                    names,
+                    retained,
+                    None,
+                )
+            )
+
+    for coefficient in config.get(
+        "projection_coefficients",
+        [0.5, 1.0],
+    ):
+        coefficient = float(coefficient)
+
+        variants.append(
+            (
+                f"risk_projection_{coefficient:g}",
+                top,
+                None,
+                coefficient,
+            )
+        )
+    rows = []
+    original_metrics, _ = evaluate_model(model, table, split, eval_config, device)
+    rows.append({
+        "run_id": run_id,
+        "mechanism": str(source["mechanism"]),
+        "variant": "original",
+        "modules": [],
+        "removed_delta_norm": 0.0,
+        **original_metrics,
+    })
+    output_dir = Path(output_dir) / run_id
+    output_dir.mkdir(parents=True, exist_ok=True)
+    for label, names, scale, projection in variants:
+        _restore(model, original)
+        changed = list(names)
+        if projection is None:
+            for name, module in iter_lora(model):
+                if name in names:
+                    module.adapter_scale = float(scale)
+        else:
+            changed = _apply_projection(
+                model,
+                names,
+                results,
+                config.get("risk_target", "delta_mp_rmse"),
+                run_id,
+                projection,
+                device,
+                current_mechanism=str(source["mechanism"]),
+                reference_mode=config.get(
+                    "risk_reference_mode",
+                    "leave_one_run_out",
+                ),
+            )
+        metrics, _ = evaluate_model(model, table, split, eval_config, device)
+        row = {
+            "run_id": run_id,
+            "mechanism": str(source["mechanism"]),
+            "variant": label,
+            "modules": json.dumps(changed),
+            "removed_delta_norm": _removed_delta_norm(
+                model,
+                original_deltas,
+            ),
+            **metrics,
+            **{
+                f"vs_original_{key}": value
+                for key, value in metric_deltas(metrics, original_metrics).items()
+            },
+        }
+        rows.append(row)
+        if config.get("save_variants", False):
+            save_adapter(
+                model,
+                output_dir / f"{label}.pt",
+                {"parent_run_id": run_id, "variant": label, "modules": changed},
+            )
+    _restore(model, original)
+    frame = pd.DataFrame(rows)
+    frame.to_csv(output_dir / "interventions.csv", index=False)
+    return frame
+
+
+def collect_interventions(root: str | Path, output: str | Path) -> pd.DataFrame:
+    files = sorted(Path(root).glob("*/interventions.csv"))
+    if not files:
+        raise FileNotFoundError(f"No intervention tables below {root}")
+    frame = pd.concat([pd.read_csv(path) for path in files], ignore_index=True)
+    output = Path(output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    frame.to_csv(output, index=False)
+    return frame
